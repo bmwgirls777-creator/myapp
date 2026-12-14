@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Kotlin Studio</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b0b0d;color:#eee;font-family:system-ui,Tahoma,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+header{padding:10px;background:#15151a;border-bottom:1px solid #2a2a33;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+h1{font-size:15px;margin:0 auto 0 0}
+button{background:#1d1d24;color:#eee;border:1px solid #2a2a33;border-radius:10px;padding:9px 12px;font:inherit;cursor:pointer}
+button.g{background:#2fbf7a;border-color:#2fbf7a;color:#06150e;font-weight:700}
+button.p{background:#7c5cff;border-color:#7c5cff;color:#fff}
+input,select{background:#1d1d24;color:#eee;border:1px solid #2a2a33;border-radius:8px;padding:9px;font:inherit;min-width:0}
+#setup{max-width:420px;margin:40px auto;padding:20px;background:#15151a;border-radius:16px;display:flex;flex-direction:column;gap:10px;width:calc(100% - 32px)}
+#setup label{font-size:12px;color:#8c8c99;display:flex;flex-direction:column;gap:4px}
+#main{display:flex;flex-direction:column;flex:1}
+textarea{flex:1;min-height:55vh;background:#0f0f14;color:#e6edf7;border:0;padding:12px;font:13px/1.6 ui-monospace,Consolas,monospace;direction:ltr;text-align:left;resize:none;outline:none;tab-size:4}
+#status{padding:10px 12px;font-size:13px;color:#8c8c99;white-space:pre-wrap;border-top:1px solid #2a2a33;min-height:50px;display:flex;flex-direction:column;gap:8px}
+.err{color:#ff5b6b}.ok{color:#2fbf7a}
+a.dl{align-self:flex-start;background:#2fbf7a;color:#06150e;padding:12px 16px;border-radius:12px;text-decoration:none;font-weight:700}
+</style>
+</head>
+<body>
+<div id="setup" hidden>
+  <h2 style="margin:0;font-size:18px">إعداد الاتصال بـ GitHub</h2>
+  <label>اسم المستخدم<input id="cUser" dir="ltr"></label>
+  <label>اسم المستودع<input id="cRepo" value="myapp" dir="ltr"></label>
+  <label>التوكن<input id="cTok" type="password" dir="ltr"></label>
+  <button class="p" id="saveCfg">حفظ والدخول</button>
+</div>
+
+<div id="main" hidden>
+  <header>
+    <h1>Kotlin Studio</h1>
+    <select id="fileSel"></select>
+    <button id="newFile">+ ملف</button>
+    <button id="saveBtn">حفظ</button>
+    <button class="g" id="pushBtn">رفع وبناء</button>
+    <button id="buildBtn">حالة البناء</button>
+    <button id="logout">خروج</button>
+  </header>
+  <textarea id="ed" spellcheck="false"></textarea>
+  <div id="status">جاهز</div>
+</div>
+
+<script>
+const FILES=['settings.gradle.kts','build.gradle.kts','gradle.properties','app/build.gradle.kts','app/src/main/AndroidManifest.xml','app/src/main/res/values/strings.xml','app/src/main/res/values/themes.xml','app/src/main/java/com/example/myapp/MainActivity.kt','app/src/main/res/layout/activity_main.xml','.github/workflows/build.yml'];
+const $=id=>document.getElementById(id);
+let cfg=JSON.parse(localStorage.getItem('ks_cfg')||'null');
+let cache={}, cur=null;
+
+const enc=s=>{let x='';for(const b of new TextEncoder().encode(s))x+=String.fromCharCode(b);return btoa(x)};
+const dec=s=>{const x=atob(s.replace(/\n/g,''));return new TextDecoder().decode(Uint8Array.from(x,c=>c.charCodeAt(0)))};
+
+function say(t,c){const s=$('status');s.innerHTML='';const d=document.createElement('div');d.className=c||'';d.textContent=t;s.appendChild(d);return s}
+
+async function gh(path,opt={}){
+  const headers={Authorization:'Bearer '+cfg.tok,Accept:'application/vnd.github+json'};
+  if(opt.body) headers['Content-Type']='application/json';
+  const r=await fetch('https://api.github.com/repos/'+cfg.user+'/'+cfg.repo+path,{...opt,headers});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok){const e=new Error(r.status+' - '+(j.message||'خطأ'));e.status=r.status;throw e}
+  return j;
+}
+
+function fillSel(){
+  const list=[...new Set([...FILES,...Object.keys(cache)])];
+  $('fileSel').innerHTML=list.map(f=>`<option value="${f}">${f}</option>`).join('');
+  if(cur) $('fileSel').value=cur;
+}
+
+async function openFile(p){
+  if(cur&&cache[cur]) cache[cur].text=$('ed').value;
+  cur=p;
+  if(!cache[p]){
+    try{
+      const j=await gh('/contents/'+encodeURI(p)+'?ref=main');
+      cache[p]={text:dec(j.content),sha:j.sha,dirty:false};
+    }catch(e){
+      if(e.status===404) cache[p]={text:'',sha:null,dirty:false};
+      else return say('تعذر فتح الملف: '+e.message,'err');
+    }
+  }
+  $('ed').value=cache[p].text;
+  fillSel();
+  say('الملف المفتوح: '+p);
+}
+
+$('ed').addEventListener('input',()=>{ if(cur){cache[cur].text=$('ed').value;cache[cur].dirty=true} });
+$('ed').addEventListener('keydown',e=>{
+  if(e.key==='Tab'){
+    e.preventDefault();
+    const t=e.target,s=t.selectionStart;
+    t.value=t.value.slice(0,s)+'    '+t.value.slice(t.selectionEnd);
+    t.selectionStart=t.selectionEnd=s+4;
+    t.dispatchEvent(new Event('input'));
+  }
+});
+$('fileSel').onchange=()=>openFile($('fileSel').value);
+$('newFile').onclick=()=>{
+  const p=prompt('اكتب المسار الكامل للملف الجديد');
+  if(!p) return;
+  cache[p]={text:'',sha:null,dirty:true};
+  openFile(p);
+};
+
+async function saveDirty(){
+  if(cur) cache[cur].text=$('ed').value;
+  const paths=Object.keys(cache).filter(p=>cache[p].dirty);
+  if(!paths.length){say('لا توجد تغييرات للحفظ');return 0}
+  let n=0;
+  for(const p of paths){
+    const c=cache[p];
+    try{
+      const j=await gh('/contents/'+encodeURI(p),{method:'PUT',body:JSON.stringify({message:'Update '+p,content:enc(c.text),sha:c.sha||undefined,branch:'main'})});
+      c.sha=j.content.sha; c.dirty=false; n++;
+    }catch(e){
+      say('فشل رفع '+p+'\n'+e.message,'err');
+      return n;
+    }
+  }
+  say('تم رفع '+n+' ملف ✔ البناء بدأ تلقائياً','ok');
+  return n;
+}
+
+$('saveBtn').onclick=()=>saveDirty();
+$('pushBtn').onclick=async()=>{ const n=await saveDirty(); if(n>0){ say('جاري البناء... انتظر 3 إلى 6 دقايق ثم اضغط حالة البناء','ok') } };
+
+async function checkBuild(){
+  say('جاري التحقق من البناء...');
+  try{
+    const j=await gh('/actions/runs?per_page=1');
+    const r=j.workflow_runs[0];
+    if(!r) return say('ما فيه عمليات بناء بعد');
+    if(r.status!=='completed') return say('البناء يشتغل الآن...\n'+r.html_url);
+    if(r.conclusion==='success'){
+      const s=say('✔ البناء نجح','ok');
+      const a=document.createElement('a');
+      a.className='dl';
+      a.href=`https://${cfg.user}.github.io/${cfg.repo}/app.apk?v=${r.run_number}`;
+      a.textContent='تحميل وتثبيت التطبيق';
+      s.appendChild(a);
+      const note=document.createElement('div');
+      note.textContent='إذا ما فتح الرابط، انتظر دقيقة وحاول مرة ثانية.';
+      s.appendChild(note);
+    } else {
+      say('✖ البناء فشل. افتح السجل وشوف السطر الأحمر:\n'+r.html_url,'err');
+    }
+  }catch(e){ say('خطأ: '+e.message,'err') }
+}
+$('buildBtn').onclick=checkBuild;
+
+function start(){
+  $('setup').hidden=true;
+  $('main').hidden=false;
+  openFile(FILES[7]);
+}
+$('saveCfg').onclick=()=>{
+  const u=$('cUser').value.trim(), r=$('cRepo').value.trim()||'myapp', t=$('cTok').value.trim();
+  if(!u||!t){ say('اكتب اسم المستخدم والتوكن','err'); return; }
+  cfg={user:u,repo:r,tok:t};
+  localStorage.setItem('ks_cfg',JSON.stringify(cfg));
+  start();
+};
+$('logout').onclick=()=>{ localStorage.removeItem('ks_cfg'); location.reload(); };
+
+if(cfg&&cfg.tok){ start(); }
+else { $('setup').hidden=false; }
+</script>
+</body>
+  </html>
